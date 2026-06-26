@@ -31,3 +31,6 @@ pnpm-debug.log*
 
 # docker volumes (if mounted locally)
 .docker-data/
+
+# redis snapshot if redis is run from the project dir
+dump.rdb
