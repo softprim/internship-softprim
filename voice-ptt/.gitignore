@@ -10,6 +10,8 @@ out/
 
 # prisma
 prisma/generated/
+# locally pre-fetched prisma engine binaries (CI/deploy fetches its own)
+.engines/
 
 # env
 .env
