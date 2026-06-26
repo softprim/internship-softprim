@@ -1,0 +1,78 @@
+# Local + Hetzner-ready stack: postgres, redis, signaling, web.
+# Copy .env.example to .env first, then `docker compose up --build`.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ptt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ptt_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-voice_ptt}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-ptt} -d ${POSTGRES_DB:-voice_ptt}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - '5432:5432'
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    ports:
+      - '6379:6379'
+
+  signaling:
+    build:
+      context: .
+      dockerfile: apps/signaling/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ptt}:${POSTGRES_PASSWORD:-ptt_dev_password}@postgres:5432/${POSTGRES_DB:-voice_ptt}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      SIGNALING_PORT: '8080'
+      SIGNALING_ALLOWED_ORIGINS: ${SIGNALING_ALLOWED_ORIGINS:-http://localhost:3000}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-change-me}
+      CLIP_BUFFER_TTL_SECONDS: ${CLIP_BUFFER_TTL_SECONDS:-900}
+      CHUNK_RETRY_ATTEMPTS: ${CHUNK_RETRY_ATTEMPTS:-8}
+      CHUNK_RETRY_BACKOFF_MS: ${CHUNK_RETRY_BACKOFF_MS:-750}
+    ports:
+      - '8080:8080'
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_SIGNALING_URL: ${NEXT_PUBLIC_SIGNALING_URL:-ws://localhost:8080}
+        NEXT_PUBLIC_CHUNK_DURATION_MS: ${NEXT_PUBLIC_CHUNK_DURATION_MS:-300}
+        NEXT_PUBLIC_OPUS_BITRATE: ${NEXT_PUBLIC_OPUS_BITRATE:-14000}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ptt}:${POSTGRES_PASSWORD:-ptt_dev_password}@postgres:5432/${POSTGRES_DB:-voice_ptt}?schema=public
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-change-me}
+    ports:
+      - '3000:3000'
+
+volumes:
+  pgdata:
+  redisdata:
