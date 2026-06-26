@@ -1,0 +1,108 @@
+// Voice PTT — Prisma schema
+//
+// Design note: although the product currently targets exactly two users, the
+// data model is a generic "channel with members" so it can grow to multi-member
+// rooms with no rewrite. A 1:1 conversation is simply a Channel with two
+// ChannelMember rows.
+//
+// Audio payloads are NEVER stored here. Chunks live transiently in Redis until a
+// clip is fully acknowledged. The optional ClipLog table keeps only metadata
+// (who/when/how many chunks/delivery state) for observability and resume.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          String   @id @default(cuid())
+  // Stable external/login handle (email, phone, or username).
+  handle      String   @unique
+  displayName String
+  // Optional hashed credential — auth strategy is pluggable; for the WS handshake
+  // we issue short-lived signed tokens (see signaling/auth).
+  passwordHash String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  memberships    ChannelMember[]
+  sentClips      ClipLog[]       @relation("ClipSender")
+
+  @@map("users")
+}
+
+model Channel {
+  id        String   @id @default(cuid())
+  // Human-readable name; for 1:1 rooms this can be auto-generated.
+  name      String
+  // Distinguishes direct (2-person) rooms from group channels for UI/policy,
+  // without constraining the schema.
+  kind      ChannelKind @default(DIRECT)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members ChannelMember[]
+  clips   ClipLog[]
+
+  @@map("channels")
+}
+
+enum ChannelKind {
+  DIRECT
+  GROUP
+}
+
+model ChannelMember {
+  id        String          @id @default(cuid())
+  channelId String
+  userId    String
+  role      ChannelRole     @default(MEMBER)
+  joinedAt  DateTime        @default(now())
+
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // A user appears at most once per channel.
+  @@unique([channelId, userId])
+  @@index([userId])
+  @@map("channel_members")
+}
+
+enum ChannelRole {
+  OWNER
+  MEMBER
+}
+
+// Metadata-only record of a voice clip. The audio itself is never persisted in
+// Postgres; this row tracks the lifecycle so delivery can be resumed and audited.
+model ClipLog {
+  // Equals the wire-level clipId minted by the sender's client.
+  id          String        @id
+  channelId   String
+  senderId    String
+  // Total number of chunks once the clip is finalized (null while in-flight).
+  totalChunks Int?
+  // Highest contiguous chunk index acknowledged by the server (resume cursor).
+  lastAckedSeq Int          @default(-1)
+  state       ClipState     @default(RECORDING)
+  startedAt   DateTime      @default(now())
+  completedAt DateTime?
+
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  sender  User    @relation("ClipSender", fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([channelId, startedAt])
+  @@index([senderId])
+  @@map("clip_logs")
+}
+
+enum ClipState {
+  RECORDING   // sender is still streaming chunks
+  BUFFERED    // all chunks received by server, awaiting receiver ack/playback
+  DELIVERED   // fully delivered + acked by receiver(s)
+  EXPIRED     // GC'd before delivery completed
+}
